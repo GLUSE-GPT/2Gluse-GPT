@@ -5,6 +5,8 @@ export default async request=>{
  if(request.method!=='POST')return json(405,'Chỉ hỗ trợ POST.');
  const ip=request.headers.get('x-nf-client-connection-ip')||'unknown',now=Date.now(),recent=(buckets.get(ip)||[]).filter(t=>now-t<60000);
  if(recent.length>=12)return json(429,'Bạn gửi yêu cầu quá nhanh. Hãy thử lại sau một phút.');recent.push(now);buckets.set(ip,recent);
+ const supabaseUrl=process.env.SUPABASE_URL,supabaseAnon=process.env.SUPABASE_ANON_KEY;
+ if(supabaseUrl&&supabaseAnon){const auth=request.headers.get('authorization')||'';if(!auth.startsWith('Bearer '))return json(401,'Bạn cần đăng nhập để sử dụng GLUSE GPT.');try{const check=await fetch(`${supabaseUrl.replace(/\/$/,'')}/auth/v1/user`,{headers:{apikey:supabaseAnon,Authorization:auth}});if(!check.ok)return json(401,'Phiên đăng nhập hết hạn. Hãy đăng nhập lại.');}catch{return json(503,'Không thể xác minh tài khoản lúc này.');}}
  const key=process.env.OPENROUTER_API_KEY;if(!key)return json(503,'Chưa cấu hình OPENROUTER_API_KEY trong Netlify.');
  let body;try{body=await request.json();}catch{return json(400,'Dữ liệu gửi lên không hợp lệ.');}
  if(!Array.isArray(body.messages)||!body.messages.length||body.messages.length>30)return json(400,'Lịch sử hội thoại không hợp lệ.');
