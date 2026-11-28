@@ -4,7 +4,6 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import hljs from 'highlight.js';
 import JSZip from 'jszip';
-import { supabase, supabaseConfigured } from './lib/supabase.js';
 
 const MODES = [
   { id: 'FAST', label: 'FAST', desc: 'Nhanh gọn', icon: Zap },
@@ -13,6 +12,10 @@ const MODES = [
 ];
 const uid = () => crypto.randomUUID();
 const chatKey = userId => `gluse-gpt-chats-${userId}`;
+const ACCOUNTS_KEY = 'gluse-local-accounts-v1';
+const SESSION_KEY = 'gluse-local-session-v1';
+async function passwordHash(value) { const bytes = new TextEncoder().encode(value); const digest = await crypto.subtle.digest('SHA-256', bytes); return [...new Uint8Array(digest)].map(x => x.toString(16).padStart(2, '0')).join(''); }
+function readAccounts() { try { return JSON.parse(localStorage.getItem(ACCOUNTS_KEY) || '[]'); } catch { return []; } }
 const makeChat = () => ({ id: uid(), title: 'Cuộc trò chuyện mới', messages: [], updatedAt: Date.now() });
 const allowed = /\.(txt|md|js|jsx|ts|tsx|py|html|css|json|csv|xml|sql|java|c|cpp|h|yaml|yml|sh|php|rb|go|rs|vue|svelte)$/i;
 
@@ -52,7 +55,7 @@ function readFiles(files) {
 
 async function askAI({ messages, mode, model, files, token, signal }) {
   const response = await fetch('/api/chat', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ messages, mode, model, files }), signal
   });
   if (!response.ok) { let data = {}; try { data = await response.json(); } catch {} throw new Error(data.error || `Máy chủ phản hồi ${response.status}.`); }
@@ -70,37 +73,40 @@ async function askAI({ messages, mode, model, files, token, signal }) {
   return answer;
 }
 
-function AuthScreen() {
+function AuthScreen({ onLogin }) {
   const [register, setRegister] = useState(false); const [email, setEmail] = useState('');
   const [password, setPassword] = useState(''); const [displayName, setDisplayName] = useState('');
   const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [notice, setNotice] = useState('');
   async function submit(event) {
     event.preventDefault(); setBusy(true); setError(''); setNotice('');
     try {
-      if (!supabaseConfigured) throw new Error('Chưa cấu hình Supabase. Xem README để thêm VITE_SUPABASE_URL và VITE_SUPABASE_ANON_KEY trên Netlify.');
+      const cleanEmail = email.trim().toLowerCase();
+      if (!/^\S+@\S+\.\S+$/.test(cleanEmail)) throw new Error('Email chưa đúng định dạng.');
       if (password.length < 8) throw new Error('Mật khẩu cần ít nhất 8 ký tự.');
+      const accounts = readAccounts(); const hash = await passwordHash(password);
       if (register) {
-        const { data, error: authError } = await supabase.auth.signUp({ email: email.trim(), password, options: { data: { display_name: displayName.trim() } } });
-        if (authError) throw authError;
-        if (!data.session) setNotice('Đăng ký thành công! Hãy kiểm tra email để xác nhận tài khoản rồi đăng nhập.');
+        if (accounts.some(a => a.email === cleanEmail)) throw new Error('Email này đã đăng ký. Hãy đăng nhập.');
+        const account = { id: uid(), email: cleanEmail, name: displayName.trim() || cleanEmail.split('@')[0], passwordHash: hash, createdAt: Date.now() };
+        localStorage.setItem(ACCOUNTS_KEY, JSON.stringify([...accounts, account]));
+        onLogin(account); setNotice('Tạo tài khoản thành công!');
       } else {
-        const { error: authError } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
-        if (authError) throw authError;
+        const account = accounts.find(a => a.email === cleanEmail && a.passwordHash === hash);
+        if (!account) throw new Error('Email hoặc mật khẩu không chính xác.');
+        onLogin(account);
       }
-    } catch (e) { setError(e.message || 'Không thể xác thực tài khoản.'); }
+    } catch (e) { setError(e.message || 'Không thể tạo tài khoản.'); }
     finally { setBusy(false); }
   }
-  return <div className="auth-screen"><div className="auth-card"><div className="auth-logo">G</div><div className="eyebrow"><span/> GLUSE GPT · MINI PREMIUM</div><h1>{register ? 'Tạo tài khoản' : 'Chào mừng trở lại'}</h1><p className="auth-sub">{register ? 'Đăng ký để đồng bộ lịch sử chat của bạn.' : 'Đăng nhập để tiếp tục trò chuyện cùng AI.'}</p>
-    {!supabaseConfigured && <div className="setup-warning">Website chưa được kết nối Supabase. Cần thêm hai biến môi trường theo README trước khi đăng ký hoặc đăng nhập.</div>}
+  return <div className="auth-screen"><div className="auth-card"><div className="auth-logo">G</div><div className="eyebrow"><span/> GLUSE GPT · MINI PREMIUM</div><h1>{register ? 'Tạo tài khoản' : 'Chào mừng trở lại'}</h1><p className="auth-sub">{register ? 'Tạo tài khoản để lưu lịch sử chat trên thiết bị.' : 'Đăng nhập để tiếp tục trò chuyện cùng AI.'}</p>
     <form onSubmit={submit}>
       {register && <label className="auth-field"><UserRound size={17}/><input value={displayName} onChange={e => setDisplayName(e.target.value)} placeholder="Tên hiển thị" maxLength={60}/></label>}
       <label className="auth-field"><Mail size={17}/><input type="email" required autoComplete="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="Email"/></label>
       <label className="auth-field"><Lock size={17}/><input type="password" required autoComplete={register ? 'new-password' : 'current-password'} minLength={8} value={password} onChange={e => setPassword(e.target.value)} placeholder="Mật khẩu (ít nhất 8 ký tự)"/></label>
       {error && <p className="auth-error">{error}</p>}{notice && <p className="auth-notice">{notice}</p>}
-      <button className="primary-btn full" disabled={busy || !supabaseConfigured}>{busy ? 'Đang xử lý…' : register ? 'Đăng ký tài khoản' : 'Đăng nhập'}</button>
+      <button className="primary-btn full" type="submit" disabled={busy}>{busy ? 'Đang xử lý…' : register ? 'Tạo tài khoản' : 'Đăng nhập'}</button>
     </form>
-    <p className="switch-auth">{register ? 'Đã có tài khoản?' : 'Chưa có tài khoản?'} <button onClick={() => { setRegister(!register); setError(''); setNotice(''); }}>{register ? 'Đăng nhập' : 'Đăng ký ngay'}</button></p>
-    <small className="auth-security">Tài khoản được xác thực bởi Supabase Auth. Mật khẩu không lưu trong ứng dụng.</small>
+    <p className="switch-auth">{register ? 'Đã có tài khoản?' : 'Chưa có tài khoản?'} <button type="button" onClick={() => { setRegister(!register); setError(''); setNotice(''); }}>{register ? 'Đăng nhập' : 'Đăng ký ngay'}</button></p>
+    <small className="auth-security">Tài khoản lưu cục bộ trên trình duyệt này, không đồng bộ giữa thiết bị.</small>
   </div></div>;
 }
 
@@ -118,51 +124,30 @@ function Message({ message, onRegenerate, onEdit }) {
 }
 
 export default function App() {
-  const [session, setSession] = useState(null); const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState(null); const [authReady, setAuthReady] = useState(false);
   const [chats, setChats] = useState([]); const [activeId, setActiveId] = useState(null); const [chatsLoaded, setChatsLoaded] = useState(false);
   const [mode, setMode] = useState('FAST'); const [model, setModel] = useState(''); const [prompt, setPrompt] = useState('');
   const [files, setFiles] = useState([]); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
   const [search, setSearch] = useState(''); const [sidebar, setSidebar] = useState(false); const [settings, setSettings] = useState(false);
   const [dark, setDark] = useState(() => localStorage.getItem('gluse-theme') !== 'light');
   const inputRef = useRef(null); const fileRef = useRef(null); const bottomRef = useRef(null); const abortRef = useRef(null); const touchStart = useRef(null);
-  const user = session?.user || null; const token = session?.access_token;
+  const token = '';
   const active = chats.find(c => c.id === activeId) || null;
   const filtered = useMemo(() => chats.filter(c => c.title.toLowerCase().includes(search.toLowerCase())), [chats, search]);
 
   useEffect(() => {
-    if (!supabase) { setAuthReady(true); return; }
-    let alive = true;
-    supabase.auth.getSession().then(({ data }) => { if (alive) { setSession(data.session); setAuthReady(true); } });
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => { setSession(nextSession); setAuthReady(true); });
-    return () => { alive = false; listener.subscription.unsubscribe(); };
+    try { const saved = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); if (saved?.id) setUser({ id: saved.id, email: saved.email, user_metadata: { display_name: saved.name } }); }
+    catch {} finally { setAuthReady(true); }
   }, []);
 
   useEffect(() => {
     if (!user) { setChats([]); setActiveId(null); setChatsLoaded(false); return; }
-    setChatsLoaded(false);
-    let cancelled = false;
-    (async () => {
-      const local = loadLocal(user.id); setChats(local); setActiveId(local[0]?.id || null);
-      try {
-        const { data, error: dbError } = await supabase.from('user_chats').select('chats').eq('user_id', user.id).maybeSingle();
-        if (dbError) throw dbError;
-        if (cancelled) return;
-        if (Array.isArray(data?.chats) && data.chats.length) { setChats(data.chats); setActiveId(data.chats[0]?.id || null); saveLocal(user.id, data.chats); }
-        else if (local.length) await supabase.from('user_chats').upsert({ user_id: user.id, chats: local }, { onConflict: 'user_id' });
-        if (!cancelled) setChatsLoaded(true);
-      } catch (e) { if (!cancelled) { setError(`Không đồng bộ được lịch sử: ${e.message}`); setChatsLoaded(true); } }
-    })();
-    return () => { cancelled = true; };
+    const local = loadLocal(user.id); setChats(local); setActiveId(local[0]?.id || null); setChatsLoaded(true);
   }, [user?.id]);
 
   useEffect(() => {
     if (!user || !chatsLoaded) return;
     try { saveLocal(user.id, chats); } catch (e) { setError(e.message); }
-    const timer = setTimeout(async () => {
-      try { const { error: dbError } = await supabase.from('user_chats').upsert({ user_id: user.id, chats }, { onConflict: 'user_id' }); if (dbError) throw dbError; }
-      catch (e) { setError(`Chưa đồng bộ được cloud: ${e.message}`); }
-    }, 900);
-    return () => clearTimeout(timer);
   }, [chats, user?.id, chatsLoaded]);
 
   useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [active?.messages.length, busy]);
@@ -176,7 +161,7 @@ export default function App() {
   function createChat() { const chat = makeChat(); setChats(old => [chat, ...old]); setActiveId(chat.id); setPrompt(''); setFiles([]); setError(''); setSidebar(false); }
   function removeChat(id) { const rest = chats.filter(c => c.id !== id); setChats(rest); if (activeId === id) setActiveId(rest[0]?.id || null); }
   async function send(text = prompt, attachments = files) {
-    const value = text.trim(); if ((!value && !attachments.length) || busy || !token) return;
+    const value = text.trim(); if ((!value && !attachments.length) || busy || !user) return;
     let chat = active; if (!chat) { chat = makeChat(); setChats(old => [chat, ...old]); setActiveId(chat.id); }
     const userMsg = { id: uid(), role: 'user', content: value + (attachments.length ? `\n\nTệp: ${attachments.map(f => f.name).join(', ')}` : '') };
     const history = [...chat.messages, userMsg]; const pendingId = uid();
@@ -190,12 +175,12 @@ export default function App() {
   }
   async function attach(event) { try { const parsed = await readFiles(event.target.files); setFiles(old => [...old, ...parsed].slice(0, 5)); setError(''); } catch (e) { setError(e.message); } event.target.value = ''; }
   function regenerate() { if (!active || busy) return; const previous = active.messages.filter(m => !m.pending).slice(0, -1); const last = [...previous].reverse().find(m => m.role === 'user'); if (last) { update(active.id, c => ({ ...c, messages: previous })); send(last.content, []); } }
-  async function signOut() { await supabase.auth.signOut(); setChats([]); setActiveId(null); setSidebar(false); }
+  function signOut() { localStorage.removeItem(SESSION_KEY); setUser(null); setChats([]); setActiveId(null); setSidebar(false); }
   function onTouchStart(e) { touchStart.current = e.touches[0]?.clientX ?? null; }
   function onTouchEnd(e) { const end = e.changedTouches[0]?.clientX; if (touchStart.current !== null && touchStart.current - end > 65) setSidebar(false); touchStart.current = null; }
 
   if (!authReady) return <div className="auth-screen"><div className="auth-card"><div className="auth-logo">G</div><p className="auth-sub">Đang tải GLUSE GPT…</p></div></div>;
-  if (!user) return <AuthScreen/>;
+  if (!user) return <AuthScreen onLogin={account => { localStorage.setItem(SESSION_KEY, JSON.stringify({ id: account.id, email: account.email, name: account.name })); setUser({ id: account.id, email: account.email, user_metadata: { display_name: account.name } }); }}/>
 
   return <div className={`app-shell ${dark ? 'dark' : 'light'}`} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
     {sidebar && <button className="sidebar-backdrop" aria-label="Đóng menu" onClick={() => setSidebar(false)}/>}
@@ -204,13 +189,13 @@ export default function App() {
       <button className="new-chat" onClick={createChat}><Plus size={18}/>Cuộc trò chuyện mới</button>
       <label className="search-box"><Search size={16}/><input placeholder="Tìm hội thoại" value={search} onChange={e => setSearch(e.target.value)}/></label>
       <div className="history-label">LỊCH SỬ</div><div className="chat-list">{filtered.map(c => <div key={c.id} className={`chat-item ${c.id === activeId ? 'selected' : ''}`}><button className="chat-select" onClick={() => { setActiveId(c.id); setSidebar(false); }}><span>{c.title}</span></button><button className="delete-chat" onClick={() => removeChat(c.id)} title="Xóa"><Trash2 size={14}/></button></div>)}</div>
-      <div className="side-bottom"><div className="plan-card"><div className="plan-icon"><Sparkles size={16}/></div><b>{user.user_metadata?.display_name || user.email}</b><p>Lịch sử được đồng bộ theo tài khoản.</p><span className="plan-pill">ĐÃ ĐĂNG NHẬP</span></div><button className="profile-button" onClick={() => setSettings(true)}><div className="profile-avatar">{(user.email || 'G').slice(0, 1).toUpperCase()}</div><div className="profile-info"><b>Tài khoản & cài đặt</b><small>{user.email}</small></div><Settings size={16}/></button></div>
+      <div className="side-bottom"><div className="plan-card"><div className="plan-icon"><Sparkles size={16}/></div><b>{user.user_metadata?.display_name || user.email}</b><p>Lịch sử lưu trên thiết bị này.</p><span className="plan-pill">ĐÃ ĐĂNG NHẬP</span></div><button className="profile-button" onClick={() => setSettings(true)}><div className="profile-avatar">{(user.email || 'G').slice(0, 1).toUpperCase()}</div><div className="profile-info"><b>Tài khoản & cài đặt</b><small>{user.email}</small></div><Settings size={16}/></button></div>
     </aside>
     <main className="main-area"><header className="topbar"><div className="top-left"><button className="icon-btn mobile-menu" aria-label="Mở menu" onClick={() => setSidebar(true)}><Menu size={20}/></button><div className="breadcrumb">GLUSE <span>/</span> <b>{active?.title || 'AI Workspace'}</b></div></div><div className="top-right"><span className="status-dot"/><span className="online-label">AI CHAT</span><button className="icon-btn" aria-label="Đổi giao diện" onClick={() => setDark(!dark)}>{dark ? <Sun size={18}/> : <Moon size={18}/>}</button><button className="icon-btn" aria-label="Cài đặt" onClick={() => setSettings(true)}><Settings size={17}/></button></div></header>
       <div className="workspace">{!active || !active.messages.length ? <section className="welcome"><div className="orb"><div className="orb-core"><Sparkles size={27}/></div><span className="orbit orbit-one"/><span className="orbit orbit-two"/></div><div className="eyebrow"><span/> GLUSE GPT · MINI</div><h1>Xin chào!<br/>Bạn muốn <span>tạo ra điều gì?</span></h1><p className="welcome-sub">Trò chuyện, học hỏi và xây dựng dự án cùng AI.</p><div className="mode-grid">{MODES.map(m => <button key={m.id} className={`mode-card ${mode === m.id ? 'active' : ''}`} onClick={() => setMode(m.id)}><div className="mode-icon"><m.icon size={19}/></div><div><b>{m.label}</b><small>{m.desc}</small></div>{mode === m.id && <span className="mode-check">✓</span>}</button>)}</div><div className="suggestions"><button onClick={() => send('Hãy giúp tôi tạo một website hiện đại bằng React.')}>✦ Tạo website</button><button onClick={() => send('Giải thích một khái niệm khó bằng tiếng Việt dễ hiểu.')}>◈ Giải thích kiến thức</button><button onClick={() => send('Hãy giúp tôi sửa lỗi code sau:')}>⌘ Sửa lỗi code</button></div></section> : <section className="conversation"><div className="messages">{active.messages.map((m, i) => <Message key={m.id} message={m} onRegenerate={m.role === 'assistant' && i === active.messages.length - 1 ? regenerate : null} onEdit={m.role === 'user' ? () => { setPrompt(m.content); inputRef.current?.focus(); } : null}/>)}</div><div ref={bottomRef}/></section>}
         <div className="composer-area"><div className="composer"><textarea ref={inputRef} rows={1} value={prompt} onChange={e => setPrompt(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }} placeholder="Nhắn tin cho GLUSE GPT…"/><input ref={fileRef} type="file" hidden multiple onChange={attach}/>{files.length > 0 && <div className="file-chips">{files.map((f, i) => <span key={i}>{f.name}<button onClick={() => setFiles(old => old.filter((_, j) => j !== i))}><X size={12}/></button></span>)}</div>}<div className="composer-tools"><div className="tool-left"><button className="tool-btn" onClick={() => fileRef.current?.click()}><Paperclip size={16}/><span>Đính kèm</span></button><div className="mode-select">{MODES.map(m => <button key={m.id} className={mode === m.id ? 'chosen' : ''} onClick={() => setMode(m.id)}>{m.label}</button>)}</div></div><button className={`send-btn ${busy ? 'stop' : ''}`} onClick={busy ? () => abortRef.current?.abort() : () => send()} disabled={!busy && !prompt.trim() && !files.length}>{busy ? '■' : <ArrowUp size={19}/>}</button></div></div><div className="composer-foot"><span>Enter để gửi · Shift + Enter xuống dòng</span><span>AI có thể mắc lỗi, hãy kiểm tra thông tin quan trọng.</span></div>{error && <div className="error-banner">{error}<button onClick={() => setError('')}><X size={14}/></button></div>}</div>
       </div>
     </main>
-    {settings && <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && setSettings(false)}><section className="settings-modal"><div className="settings-head"><div><span className="eyebrow">PREFERENCES</span><h2>Cài đặt GLUSE</h2></div><button className="icon-btn" onClick={() => setSettings(false)}><X/></button></div><div className="settings-user"><div className="profile-avatar">{(user.email || 'G').slice(0, 1).toUpperCase()}</div><div><b>{user.user_metadata?.display_name || 'Tài khoản GLUSE'}</b><small>{user.email}</small></div></div><div className="setting-row"><div><b>Model OpenRouter</b><small>Để trống để dùng model mặc định.</small></div><input className="model-input" value={model} onChange={e => setModel(e.target.value)} placeholder="Nhập model ID (vd: provider/model)"/></div><div className="setting-row"><div><b>Giao diện</b><small>Chọn giao diện sáng hoặc tối.</small></div><button className="secondary-btn" onClick={() => setDark(!dark)}>{dark ? 'Dark' : 'Light'}</button></div><button className="secondary-btn full" onClick={() => exportChats(chats)}><Download size={16}/> Xuất lịch sử chat</button><button className="secondary-btn full" onClick={() => exportCode(chats).catch(e => setError(e.message))}><Code2 size={16}/> Xuất code thành ZIP</button><button className="danger-btn full" onClick={signOut}><LogOut size={16}/> Đăng xuất</button><p className="settings-note">Lịch sử được lưu trên thiết bị và đồng bộ vào tài khoản của bạn. API key được giữ ở backend Netlify.</p></section></div>}
+    {settings && <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && setSettings(false)}><section className="settings-modal"><div className="settings-head"><div><span className="eyebrow">PREFERENCES</span><h2>Cài đặt GLUSE</h2></div><button className="icon-btn" onClick={() => setSettings(false)}><X/></button></div><div className="settings-user"><div className="profile-avatar">{(user.email || 'G').slice(0, 1).toUpperCase()}</div><div><b>{user.user_metadata?.display_name || 'Tài khoản GLUSE'}</b><small>{user.email}</small></div></div><div className="setting-row"><div><b>Model OpenRouter</b><small>Để trống để dùng model mặc định.</small></div><input className="model-input" value={model} onChange={e => setModel(e.target.value)} placeholder="Nhập model ID (vd: provider/model)"/></div><div className="setting-row"><div><b>Giao diện</b><small>Chọn giao diện sáng hoặc tối.</small></div><button className="secondary-btn" onClick={() => setDark(!dark)}>{dark ? 'Dark' : 'Light'}</button></div><button className="secondary-btn full" onClick={() => exportChats(chats)}><Download size={16}/> Xuất lịch sử chat</button><button className="secondary-btn full" onClick={() => exportCode(chats).catch(e => setError(e.message))}><Code2 size={16}/> Xuất code thành ZIP</button><button className="danger-btn full" onClick={signOut}><LogOut size={16}/> Đăng xuất</button><p className="settings-note">Tài khoản và lịch sử được lưu trên trình duyệt hiện tại. API key được giữ ở backend Netlify.</p></section></div>}
   </div>;
 }
