@@ -1,7 +1,7 @@
 {
   "name": "gluse-gpt-mini-premium",
   "private": true,
-  "version": "2.1.0",
+  "version": "5.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
