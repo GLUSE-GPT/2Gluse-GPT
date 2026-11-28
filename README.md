@@ -22,7 +22,7 @@ Bản gọn dùng React + Vite + Netlify Functions + OpenRouter + Supabase Auth/
 ## Thiết lập OpenRouter
 1. Tạo key tại https://openrouter.ai/keys.
 2. Thêm `OPENROUTER_API_KEY` trong Netlify Environment Variables. Đây là secret server-side, tuyệt đối không đưa vào GitHub hoặc biến `VITE_`.
-3. Có thể thêm `OPENROUTER_MODEL=openrouter/free` để đặt model mặc định.
+3. Có thể thêm biến `OPENROUTER_MODEL` trong Netlify để chọn model mặc định; nếu bỏ trống, backend tự dùng model miễn phí mặc định.
 
 ## Deploy Netlify
 - Build command: `npm run build`
